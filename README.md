@@ -154,6 +154,46 @@ By default, Windows creates a hidden system file (hiberfil.sys) sized at roughly
    - **If you see an error about permission:** the window isn't running as administrator. Close it and open it again as in step 1 (unsure of the exact error text).
    - **The window:** you can close it.
 
+### Or keep hibernation, and stop it starting by itself
+
+Hibernation saves everything you have open to the SSD and turns the PC off, so you can pick up where you left off. If you use it, keep it, and turn off the two things that can start it without you: Fast Startup, and a battery running low. If the PC stops partway through hibernating, the next start can fail. On one PC that was short on memory, that start stopped with error `0xC0000225`.
+
+**The trade-off:** the hiberfil.sys file stays, so this doesn't free any space. If you already ran the command above, turn hibernation back on first: in the same administrator window, type `powercfg /h on` and press **Enter**. It prints nothing when it works.
+
+**Turn off Fast Startup:**
+1. Press the **Windows key**, type `Control Panel`, and press **Enter**.
+2. Click **Hardware and Sound**, then **Power Options**. (If Control Panel shows small icons instead of groups, click **Power Options** directly.)
+3. On the left, click **Choose what the power buttons do**.
+4. Click **Change settings that are currently unavailable**. If a **User Account Control** box appears, click **Yes**.
+5. Under **Shutdown settings**, untick **Turn on fast startup (recommended)**, then click **Save changes**.
+
+**Make a low battery shut the PC down instead.** Do this on a laptop, or on a desktop whose UPS is plugged in by USB, because Windows treats that UPS as a battery. On any other desktop, skip to the check.
+1. Right-click the **Start** button, choose **Terminal (Admin)**, and click **Yes** at **User Account Control**.
+2. Paste these three lines and press **Enter**:
+
+   ```powershell
+   powercfg /setacvalueindex SCHEME_CURRENT SUB_BATTERY BATACTIONCRIT 3
+   powercfg /setdcvalueindex SCHEME_CURRENT SUB_BATTERY BATACTIONCRIT 3
+   powercfg /setactive SCHEME_CURRENT
+   ```
+
+   - The first line is for when the PC is plugged in (`ac`), and the second for when it's on battery (`dc`).
+   - `SCHEME_CURRENT` is the power plan you're using, `SUB_BATTERY` is its battery settings, and `BATACTIONCRIT` is what Windows does when the battery is critically low.
+   - `3` means shut down. (`0` is do nothing, `1` is sleep, and `2` is hibernate.)
+   - The third line applies the change.
+   - **Went well:** no message at all.
+   - **If you see an error about permission:** the window isn't running as administrator. Close it and start again from step 1 (unsure of the exact error text).
+   - **The window:** keep it open for the check.
+
+If your UPS has its own software, such as PowerPanel (**Phase 7, section 2**), make sure it's also set to shut down, not hibernate.
+
+**Check it:** in the same window, type `powercfg /a` and press **Enter**. It lists the ways this PC can sleep, and changes nothing.
+- **Went well:** **Hibernate** is in the first list, of states that **are available**. **Fast Startup** is in the second list, of states that **are not available**.
+- **If Fast Startup is still in the first list:** go back through its steps, and make sure you clicked **Save changes**.
+- **If Hibernate is in the second list:** it's turned off. Run `powercfg /h on`.
+- **The window:** you can close it.
+
+**To hibernate when you want to,** open a Terminal window, type `shutdown /h`, and press **Enter**. The PC saves everything and turns off straight away, without asking. Press the power button to carry on where you left off.
 
 ## 2\. Relocate Windows User Paths to Secondary HDDs
 
@@ -167,6 +207,83 @@ To protect your new SSD from filling up with massive download pipelines, tempora
 6. Browse to your new target subfolder (e.g., D:\\Storage\_HDD\\Downloads), choose Select Folder, and click Apply.  
 7. Confirm the security prompt with Yes to transfer all active data. Repeat this exact process for your Documents and Desktop folders.
    The box asks "Do you want to move all of the files from the old location to the new location?"; **Yes** moves your existing files along with the folder.
+
+### If a program still looks in the old place
+
+Most programs ask Windows where Downloads is, so they follow the move. A few have `C:\Users\YourUsername\Downloads` written into them. For those, leave a **junction** at the old place: a folder that opens another folder. Skip this if nothing complains.
+
+1. Close the programs that use the folder.
+2. Press the **Windows key**, type `cmd`, and press **Enter** to open Command Prompt. It doesn't need to be an administrator one. Use Command Prompt, not PowerShell, because `mklink` only works there.
+3. Type this, with your own new folder as the second path, and press **Enter**:
+
+   ```cmd
+   mklink /J "%USERPROFILE%\Downloads" "D:\Storage_HDD\Downloads"
+   ```
+
+   `mklink /J` makes the junction. The first path is where it goes, and the second is the real folder it opens. `%USERPROFILE%` is Windows' short name for your own user folder.
+
+   - **Went well:** a line starting **Junction created for**, showing both paths.
+   - **`Cannot create a file when that file already exists.`:** the old folder is still there. Rename it with the line below, then run the `mklink` line again:
+
+     ```cmd
+     ren "%USERPROFILE%\Downloads" Downloads-old
+     ```
+
+     `ren` renames the folder and deletes nothing. It prints nothing when it works. Look inside `Downloads-old` later, and delete it once you're sure nothing in it is needed.
+   - **The window:** you can close it.
+
+**The junction isn't a copy.** Deleting a file through the old path deletes the real file.
+
+## 3\. Find What's Filling C:
+
+Programs keep caches and temporary files in your user folder on C:, even when your projects and games are on another drive. Find the biggest ones before you delete anything.
+
+**Start with Windows' own list:**
+1. Press **Windows key + I** to open Settings, click **System**, then **Storage**. Wait for the bars to finish loading.
+2. Click **Temporary files**. If it isn't shown, click **Show more categories** first.
+3. Read each ticked line. **Untick Downloads** if it's ticked, because that's your own Downloads folder. **DirectX Shader Cache** and **Temporary files** are safe to leave ticked.
+4. Click **Remove files**, then **Continue**.
+
+**Then see which folders are biggest.** This only reads sizes, and deletes nothing:
+1. Press the **Windows key**, type `PowerShell`, and press **Enter**. It doesn't need to be an administrator window.
+2. Paste this and press **Enter**:
+
+   ```powershell
+   $folder = $env:LOCALAPPDATA
+   Get-ChildItem $folder -Directory -Force -ErrorAction SilentlyContinue |
+     Where-Object { -not $_.LinkType } |
+     ForEach-Object {
+       $files = Get-ChildItem $_.FullName -Recurse -File -Force -ErrorAction SilentlyContinue
+       $bytes = ($files | Measure-Object Length -Sum).Sum
+       [pscustomobject]@{ GB = [math]::Round($bytes / 1GB, 1); Folder = $_.Name }
+     } | Sort-Object GB -Descending | Select-Object -First 15
+   ```
+
+   - `$folder` is where to look. `$env:LOCALAPPDATA` is Windows' short name for `C:\Users\YourUsername\AppData\Local`, where most programs keep their caches.
+   - The middle lines skip junctions, then add up the size of every file in each folder, hidden ones included.
+   - The last line shows the 15 biggest, largest first.
+   - **Went well:** a table with two columns, **GB** and **Folder**. It can take a few minutes, and nothing shows until it's done.
+   - **To look somewhere else,** change the first line and paste it all again. `$folder = $env:USERPROFILE` covers your whole user folder, and takes longer.
+   - **The window:** you can close it.
+
+**What to do with what you find:**
+
+| Folder | What it is | What to do |
+|---|---|---|
+| `Temp` | Programs' temporary files, often left behind | Clear the old ones (below) |
+| `NVIDIA`, `AMD`, `D3DSCache` | Graphics caches, rebuilt when needed | Use **DirectX Shader Cache** in the list above. Delete an `NVIDIA` folder only if you no longer have an NVIDIA card |
+| `npm-cache`, `pip` | Downloaded packages for Node.js and Python | Clear them with the tool itself: `npm cache clean --force` or `pip cache purge` |
+| A program's or game's own folder | Its settings, saves or data | Leave it. Clear or move it from inside the program, or uninstall the program if you don't use it |
+
+**Clear the old temporary files:**
+1. Close your programs, so they aren't using any.
+2. Press **Windows key + R**, type `%TEMP%`, and press **Enter**. File Explorer opens your Temp folder.
+3. Choose **View** ▸ **Details**, then click the **Date modified** heading until the newest are at the top.
+4. **Leave anything changed today or yesterday.** A program may still need it. Click the first older item, scroll to the end, hold **Shift**, and click the last one.
+5. Press **Delete**. If Windows says a file or folder is in use, tick **Do this for all current items** and click **Skip**.
+6. The space comes back only once the Recycle Bin is empty. Look through it first, because this removes everything in it for good: on the desktop, right-click **Recycle Bin**, choose **Empty Recycle Bin**, and click **Yes**.
+
+**If Temp keeps filling up,** look at the names of the newest folders. Thousands with the same start usually come from one program that doesn't clean up after itself. Update it, or report it to whoever makes it.
 
 ---
 
